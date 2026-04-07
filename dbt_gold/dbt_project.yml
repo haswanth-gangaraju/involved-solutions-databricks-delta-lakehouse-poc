@@ -1,0 +1,25 @@
+name: "lakehouse_gold"
+version: "1.0.0"
+config-version: 2
+
+profile: "databricks_lakehouse"
+
+model-paths: ["models"]
+test-paths: ["tests"]
+docs-paths: ["docs"]
+log-path: "logs"
+target-path: "target"
+packages-install-path: "dbt_packages"
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+models:
+  lakehouse_gold:
+    gold:
+      +materialized: incremental
+      +incremental_strategy: merge
+      +unique_key: "surrogate_key"
+      +file_format: delta
+      +location_root: "/delta/gold"

@@ -1,0 +1,91 @@
+version: 2
+
+models:
+  - name: fct_events_hourly
+    description: >
+      Hourly event aggregation fact table. Built from the Silver Delta layer, this model
+      provides analytics-ready hourly metrics including event counts, unique users, unique
+      sessions, cumulative daily counts, and 7-day rolling averages — partitioned by event_hour
+      and Z-ordered for optimal Databricks query performance.
+    config:
+      tags: ["gold", "incremental", "events", "analytics"]
+    columns:
+      - name: surrogate_key
+        description: Surrogate key (MD5 hash of event_hour + event_type + region + source_system)
+        tests:
+          - not_null
+          - unique
+      - name: event_hour
+        description: Truncated to the hour — the time window for this aggregation row
+        tests:
+          - not_null
+      - name: event_type
+        description: Type of event (page_view, click, purchase, login, logout, error, api_call)
+        tests:
+          - not_null
+          - accepted_values:
+              values: ["page_view", "click", "purchase", "login", "logout", "error", "api_call"]
+      - name: region
+        description: Geographic region of the event source
+        tests:
+          - not_null
+      - name: source_system
+        description: Source system that produced the event
+        tests:
+          - not_null
+      - name: event_count
+        description: Count of distinct event_id values in this hour window
+        tests:
+          - not_null
+          - dbt_utils.expression_is_true:
+              expression: ">= 0"
+      - name: unique_users
+        description: Count of distinct user_id values in this hour window
+        tests:
+          - not_null
+      - name: unique_sessions
+        description: Count of distinct session_id values in this hour window
+        tests:
+          - not_null
+      - name: cumulative_daily_event_count
+        description: Running cumulative event count for this event_type within the calendar day
+        tests:
+          - not_null
+      - name: rolling_7d_avg_hourly_events
+        description: 7-day rolling average of hourly event counts for this event_type + region combination
+        tests:
+          - not_null
+      - name: _last_silver_processed_at
+        description: Latest Silver processing timestamp for events included in this row
+      - name: _gold_updated_at
+        description: Timestamp when this Gold row was last written
+        tests:
+          - not_null
+
+sources:
+  - name: silver
+    description: Silver Delta Lake layer — cleaned, typed, deduplicated events
+    tables:
+      - name: events
+        description: Silver events table — source for all Gold models
+        meta:
+          delta_path: "/delta/silver/events"
+        freshness:
+          warn_after: {count: 2, period: hour}
+          error_after: {count: 6, period: hour}
+        columns:
+          - name: event_id
+            tests:
+              - not_null
+              - unique
+          - name: event_type
+            tests:
+              - not_null
+          - name: event_timestamp
+            tests:
+              - not_null
+          - name: is_valid
+            tests:
+              - not_null
+              - accepted_values:
+                  values: [true, false]

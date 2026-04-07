@@ -1,0 +1,147 @@
+name: CI/CD — Databricks Delta Lakehouse Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+env:
+  PYTHON_VERSION: "3.11"
+
+jobs:
+  lint-and-test:
+    name: Lint & Unit Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Lint with flake8
+        run: |
+          pip install flake8
+          flake8 pipelines/ tests/ --max-line-length=120 --ignore=E501,W503
+
+      - name: Run unit tests with pytest
+        run: |
+          pytest tests/ -v --tb=short --no-header
+
+      - name: Check test coverage
+        run: |
+          pip install pytest-cov
+          pytest tests/ --cov=pipelines --cov-report=term-missing --cov-fail-under=75
+
+  dbt-validate:
+    name: dbt Model Validation
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Install dbt
+        run: |
+          pip install dbt-databricks==1.7.0 dbt-utils==1.1.1
+
+      - name: dbt parse (validate model SQL syntax)
+        working-directory: dbt_gold
+        run: |
+          dbt parse --profiles-dir . --target ci
+
+      - name: dbt test (schema validation — dry run)
+        working-directory: dbt_gold
+        run: |
+          echo "dbt compile validates all SQL models without execution"
+          dbt compile --profiles-dir . --target ci
+
+  deploy-staging:
+    name: Deploy to Databricks Staging
+    runs-on: ubuntu-latest
+    needs: [lint-and-test, dbt-validate]
+    if: github.ref == 'refs/heads/develop'
+    environment: staging
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        run: pip install databricks-cli
+
+      - name: Configure Databricks CLI
+        run: |
+          databricks configure --token <<EOF
+          ${{ secrets.DATABRICKS_HOST_STAGING }}
+          ${{ secrets.DATABRICKS_TOKEN_STAGING }}
+          EOF
+
+      - name: Upload pipeline files to DBFS
+        run: |
+          databricks fs cp -r pipelines/ dbfs:/pipelines/delta-lakehouse/ --overwrite
+
+      - name: Run pipeline smoke test on staging
+        run: |
+          databricks runs submit --json '{
+            "run_name": "ci-smoke-test-staging",
+            "new_cluster": {
+              "spark_version": "13.3.x-scala2.12",
+              "node_type_id": "Standard_DS3_v2",
+              "num_workers": 1
+            },
+            "spark_python_task": {
+              "python_file": "dbfs:/pipelines/delta-lakehouse/pipelines/config.py"
+            }
+          }'
+
+  deploy-production:
+    name: Deploy to Databricks Production
+    runs-on: ubuntu-latest
+    needs: deploy-staging
+    if: github.ref == 'refs/heads/main'
+    environment: production  # Requires approval gate
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Databricks CLI
+        run: pip install databricks-cli
+
+      - name: Configure Databricks CLI (Production)
+        run: |
+          databricks configure --token <<EOF
+          ${{ secrets.DATABRICKS_HOST_PROD }}
+          ${{ secrets.DATABRICKS_TOKEN_PROD }}
+          EOF
+
+      - name: Upload pipeline files to DBFS (Production)
+        run: |
+          databricks fs cp -r pipelines/ dbfs:/pipelines/delta-lakehouse/ --overwrite
+
+      - name: Run dbt gold layer on production
+        working-directory: dbt_gold
+        run: |
+          pip install dbt-databricks==1.7.0
+          dbt run --profiles-dir . --target prod --models gold
+
+      - name: Run dbt tests on production
+        working-directory: dbt_gold
+        run: |
+          dbt test --profiles-dir . --target prod --models gold

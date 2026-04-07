@@ -1,0 +1,8 @@
+pyspark==3.5.0
+delta-spark==3.0.0
+dbt-databricks==1.7.0
+dbt-utils==1.1.1
+azure-eventhub==5.11.5
+pytest==7.4.4
+pytest-cov==4.1.0
+flake8==7.0.0
